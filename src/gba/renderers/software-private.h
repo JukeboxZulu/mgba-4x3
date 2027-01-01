@@ -36,8 +36,9 @@ void GBAVideoSoftwareRendererPostprocessSprite(struct GBAVideoSoftwareRenderer* 
 void GBAVideoSoftwareRendererDrawLayers(struct GBAVideoSoftwareRenderer* renderer, int y);
 void GBAVideoSoftwareRendererOutputRow(struct GBAVideoSoftwareRenderer* renderer, mColor* row);
 
-// To be called before drawing line 0 and after drawing every line, respectively
+// To be called before line 0, and before and after drawing every line, respectively
 void GBAVideoSoftwareRendererTallUpdateMode(struct GBAVideoSoftwareRenderer* renderer);
+void GBAVideoSoftwareRendererTallPrepareLine(struct GBAVideoSoftwareRenderer* renderer, int y);
 void GBAVideoSoftwareRendererTallDrawMargin(struct GBAVideoSoftwareRenderer* renderer, int y);
 
 static inline unsigned _brighten(unsigned color, int y);

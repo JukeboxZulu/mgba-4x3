@@ -240,6 +240,64 @@ static bool _coversHeight(const struct GBAVideoSoftwareRenderer* renderer, const
 	return true;
 }
 
+/* Continues a narrow panel along the left or right side of the screen. Buttons and labels may lie on
+ * top of it and stick out of it, so a row of it counts as plain if there is nothing next to it and it
+ * repeats. The first and last row are its ends. Returns the width of the panel in tiles. */
+static int _continueSidePanel(const struct GBAVideoSoftwareRenderer* renderer, int edgeY, bool right, struct TallCarry* carry) {
+	enum { MAX_WIDTH = 5, MIN_REPEATS = 3 };
+	const struct GBAVideoSoftwareBackground* bg = &renderer->bg[0];
+	if (!bg->enabled || bg->multipalette || (bg->y & 7)) {
+		return 0;
+	}
+	int side = bg->x + (right ? GBA_VIDEO_HORIZONTAL_PIXELS - 1 : 0);
+	int step = right ? -8 : 8;
+	int inNext = bg->y + (edgeY ? GBA_VIDEO_VERTICAL_PIXELS : 512 - 8);
+	int width;
+	int i;
+	int j;
+	int x;
+	for (width = 0; width <= MAX_WIDTH && _coversHeight(renderer, bg, side + width * step); ++width) {
+		if (!_tileIsEmpty(renderer, bg, _mapEntry(renderer, bg, side + width * step, inNext))) {
+			return 0;
+		}
+	}
+	if (!width || width > MAX_WIDTH) {
+		return 0;
+	}
+	bool plain[TALL_ROWS] = { false };
+	for (i = 1; i < TALL_ROWS - 1; ++i) {
+		plain[i] = _tileIsEmpty(renderer, bg, _mapEntry(renderer, bg, side + width * step, bg->y + i * 8));
+	}
+	// Use the one closest to the edge
+	for (i = 1; i < TALL_ROWS - 1; ++i) {
+		int row = edgeY ? TALL_ROWS - 1 - i : i;
+		int repeats = 0;
+		for (j = 1; plain[row] && j < TALL_ROWS - 1; ++j) {
+			for (x = 0; x < width; ++x) {
+				int inX = side + x * step;
+				if (_mapEntry(renderer, bg, inX, bg->y + row * 8) != _mapEntry(renderer, bg, inX, bg->y + j * 8)) {
+					break;
+				}
+			}
+			repeats += plain[j] && x == width;
+		}
+		if (repeats < MIN_REPEATS) {
+			continue;
+		}
+		for (x = 0; x < width; ++x) {
+			int inX = side + x * step;
+			int column = (inX >> 3) & 0x3F;
+			for (j = 0; j < TALL_MARGIN_ROWS; ++j) {
+				carry->entries[j][column] = _mapEntry(renderer, bg, inX, bg->y + row * 8);
+			}
+			carry->active[column] = true;
+		}
+		carry->any = true;
+		return width;
+	}
+	return 0;
+}
+
 /* BG0 is the UI layer. Off screen it is normally empty, but screen transitions paint it over
  * exactly 160 lines, which would leave strips of map showing. Carry such paint into the margin:
  * the whole line if it covers the full picture, otherwise just the columns made of solid tiles, and
@@ -285,6 +343,13 @@ static bool _scanUi(const struct GBAVideoSoftwareRenderer* renderer, int edgeY, 
 			}
 			carry->active[column] = true;
 			carry->any = true;
+		}
+	}
+	int left = _continueSidePanel(renderer, edgeY, false, carry);
+	int right = _continueSidePanel(renderer, edgeY, true, carry);
+	for (i = 0; i < count; ++i) {
+		if (i < left || i >= count - right) {
+			columns[i] = TALL_COLUMN_PARTIAL;
 		}
 	}
 	// A plain panel repeats in every column. If one doesn't, it is a window with something in it.
@@ -402,6 +467,33 @@ static void _cleanDetails(const struct GBAVideoSoftwareRenderer* renderer, mColo
 	memcpy(row, cleaned, sizeof(cleaned));
 }
 
+// The tile cache is keyed on the map row, so it can be primed with a modified one
+static void _primeUi(struct GBAVideoSoftwareRenderer* renderer, int y, const uint16_t* entries, const bool* active) {
+	struct GBAVideoSoftwareBackground* ui = &renderer->bg[0];
+	int inY = y + ui->y;
+	if (inY < 0) {
+		inY += 512;
+	}
+	int x;
+	for (x = 0; x < 64; ++x) {
+		ui->mapCache[x] = active[x] ? entries[x] : _mapEntry(renderer, ui, x << 3, inY);
+	}
+	ui->yCache = inY >> 3;
+}
+
+void GBAVideoSoftwareRendererTallPrepareLine(struct GBAVideoSoftwareRenderer* renderer, int y) {
+	if (!renderer->tallMargin || !renderer->tallInField || (y && y != GBA_VIDEO_VERTICAL_PIXELS - 1)) {
+		return;
+	}
+	// Side panels that go on in the margin may have a border here, which would cut through them
+	struct TallCarry carry = { .any = false };
+	_continueSidePanel(renderer, y, false, &carry);
+	_continueSidePanel(renderer, y, true, &carry);
+	if (carry.any) {
+		_primeUi(renderer, y, carry.entries[0], carry.active);
+	}
+}
+
 void GBAVideoSoftwareRendererTallDrawMargin(struct GBAVideoSoftwareRenderer* renderer, int y) {
 	if (!renderer->tallMargin || (y >= EDGE_LINES && y < GBA_VIDEO_VERTICAL_PIXELS - EDGE_LINES)) {
 		return;
@@ -412,6 +504,8 @@ void GBAVideoSoftwareRendererTallDrawMargin(struct GBAVideoSoftwareRenderer* ren
 	// opposite directions, so each half of the margin follows the nearest line of its kind.
 	int edgeY = y < EDGE_LINES ? 0 : GBA_VIDEO_VERTICAL_PIXELS - 1;
 	if (inField == (y == edgeY)) {
+		// Drop what was set up for this line
+		renderer->bg[0].yCache = -1;
 		return;
 	}
 	int first = edgeY ? GBA_VIDEO_VERTICAL_PIXELS : -renderer->tallMargin;
@@ -428,16 +522,8 @@ void GBAVideoSoftwareRendererTallDrawMargin(struct GBAVideoSoftwareRenderer* ren
 				continue;
 			}
 			if (carry.any) {
-				// The tile cache is keyed on the map row, so it can be primed with a modified one
-				int inY = marginY + ui->y;
-				if (inY < 0) {
-					inY += 512;
-				}
-				for (x = 0; x < 64; ++x) {
-					int row = (edgeY ? i : i - renderer->tallMargin + TALL_MARGIN_ROWS * 8) >> 3;
-					ui->mapCache[x] = carry.active[x] ? carry.entries[row][x] : _mapEntry(renderer, ui, x << 3, inY);
-				}
-				ui->yCache = inY >> 3;
+				int row = (edgeY ? i : i - renderer->tallMargin + TALL_MARGIN_ROWS * 8) >> 3;
+				_primeUi(renderer, marginY, carry.entries[row], carry.active);
 			}
 			GBAVideoSoftwareRendererDrawLayers(renderer, marginY);
 			GBAVideoSoftwareRendererOutputRow(renderer, &renderer->outputBuffer[renderer->outputBufferStride * marginY]);

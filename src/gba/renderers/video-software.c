@@ -623,6 +623,7 @@ static void GBAVideoSoftwareRendererDrawScanline(struct GBAVideoRenderer* render
 		return;
 	}
 
+	GBAVideoSoftwareRendererTallPrepareLine(softwareRenderer, y);
 	GBAVideoSoftwareRendererDrawLayers(softwareRenderer, y);
 	GBAVideoSoftwareRendererOutputRow(softwareRenderer, row);
 	GBAVideoSoftwareRendererTallDrawMargin(softwareRenderer, y);
